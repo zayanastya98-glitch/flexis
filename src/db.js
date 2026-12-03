@@ -18,6 +18,8 @@ export const NOTIFY_BATCH = 10;
 const STUDENT_COLUMNS = [
   ["notify_weekly", "INTEGER NOT NULL DEFAULT 1"],
   ["last_weekly", "TEXT"],
+  ["birthday", "TEXT"],
+  ["last_birthday", "TEXT"],
 ];
 
 const SCHEMA = [
@@ -324,6 +326,25 @@ export class Database {
 
   markWeekly(studentId, today) {
     return this.run("UPDATE students SET last_weekly = ? WHERE id = ?", today, studentId);
+  }
+
+  // День рождения хранится как MM-DD. Студент о нём не узнаёт: напоминание получает только преподаватель.
+  setBirthday(studentId, mmdd) {
+    return this.run("UPDATE students SET birthday = ? WHERE id = ?", mmdd, studentId);
+  }
+
+  birthdaysToday(mmdd, today) {
+    return this.many(
+      `SELECT * FROM students
+       WHERE birthday = ?
+         AND (last_birthday IS NULL OR last_birthday < ?)`,
+      mmdd,
+      today,
+    );
+  }
+
+  markBirthday(studentId, today) {
+    return this.run("UPDATE students SET last_birthday = ? WHERE id = ?", today, studentId);
   }
 
   // ---------- Чанки ----------

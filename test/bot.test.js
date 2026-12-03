@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { Database, NOTIFY_BATCH } from "../src/db.js";
-import worker, { parseChunks, sendLessonReminders, sendWeeklyReminders } from "../src/index.js";
+import worker, { parseChunks, sendBirthdayReminders, sendLessonReminders, sendWeeklyReminders } from "../src/index.js";
 import { chunkKey, compareChunks, findDuplicatePairs } from "../src/similar.js";
 import { rememberTerms } from "../src/terms.js";
 import { fillFrames } from "../src/frames.js";
@@ -1424,4 +1424,19 @@ test("звёздочки в проверке превращаются в жир�
   const result = parseBold("Лучше так: *Watching* cringe TV shows.");
   assert.equal(result.text, "Лучше так: Watching cringe TV shows.");
   assert.deepEqual(result.bold, [{ offset: 11, length: 8 }]);
+});
+
+test("день рождения: напоминание только учителю, один раз после 11:00", async () => {
+  const { env, sent } = await environment();
+  const { db, sonya } = await studentWithFrame(env);
+  await db.setBirthday(sonya.id, "03-14");
+  const reminders = () => sent.filter((item) => item.body.text?.includes("день рождения"));
+
+  await sendBirthdayReminders(env, db, { date: "2026-03-14", time: "10:59" });
+  assert.equal(reminders().length, 0);
+  await sendBirthdayReminders(env, db, { date: "2026-03-14", time: "11:00" });
+  await sendBirthdayReminders(env, db, { date: "2026-03-14", time: "12:00" });
+  assert.equal(reminders().length, 1);
+  assert.equal(String(reminders()[0].body.chat_id), String(TEACHER));
+  assert.ok(!sent.some((item) => item.body.chat_id === String(sonya.telegram_id) && item.body.text?.includes("день рождения")));
 });

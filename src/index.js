@@ -137,6 +137,7 @@ const TEACHER_COMMANDS = [
   { command: "reset", description: "Обнулить прогресс студента" },
   { command: "logout", description: "Выйти из аккаунта студента" },
   { command: "rename", description: "Переименовать студента" },
+  { command: "birthday", description: "Записать день рождения (студент не видит)" },
   { command: "delstudent", description: "Удалить студента" },
   { command: "cancel", description: "Отменить действие" },
   { command: "help", description: "Все команды" },
@@ -667,6 +668,12 @@ async function onCommand(env, db, message, command, argument) {
     const prefix = command === "rename" ? "renamefor" : "delfor";
     const title = command === "rename" ? "Какого студента переименовать?" : "Какого студента удалить?";
     await send(env, chatId, title, await studentPicker(db, prefix, false));
+  } else if (command === "birthday") {
+    if (!(await db.students()).length) {
+      await send(env, chatId, "Студентов пока нет: /addstudent Имя");
+      return;
+    }
+    await send(env, chatId, "Чей день рождения записать?", await studentPicker(db, "bdfor", false));
   } else if (command === "lesson") {
     if (!(await db.students()).length) {
       await send(env, chatId, "Студентов пока нет: /addstudent Имя");
@@ -1261,6 +1268,44 @@ async function saveName(env, db, message, state) {
   await send(env, chatId, `Готово: «${student.name}» → «${name}».`);
 }
 
+// День рождения студента: ДД.ММ. Хранится как MM-DD, напоминание приходит только преподавателю.
+async function saveBirthday(env, db, message, state) {
+  const chatId = message.chat.id;
+  const match = message.text.trim().match(/^(\d{1,2})\.(\d{1,2})$/);
+  const day = Number(match?.[1]);
+  const month = Number(match?.[2]);
+  const valid = match && month >= 1 && month <= 12 && day >= 1 && day <= 31;
+  if (!valid) {
+    await send(env, chatId, "Напиши дату так: 14.03");
+    return;
+  }
+  const student = await db.student(state.birthdayFor);
+  await db.clearState(message.from.id);
+  if (!student) {
+    await send(env, chatId, "Студент не найден.");
+    return;
+  }
+  const mmdd = `${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  await db.setBirthday(student.id, mmdd);
+  await send(env, chatId, `Записала: «${student.name}», ${String(day).padStart(2, "0")}.${String(month).padStart(2, "0")}. Напомню в день рождения.`);
+}
+
+// Напоминание преподавателю в день рождения, один раз в день, после 11:00 по Стамбулу.
+const BIRTHDAY_TIME = "11:00";
+export async function sendBirthdayReminders(env, db, now = clock(env)) {
+  const { date, time } = now;
+  if (time < BIRTHDAY_TIME || !env.TEACHER_ID) return;
+  const mmdd = date.slice(5);
+  for (const student of await db.birthdaysToday(mmdd, date)) {
+    await db.markBirthday(student.id, date);
+    try {
+      await send(env, env.TEACHER_ID, `🎂 Сегодня день рождения у «${student.name}».`);
+    } catch (error) {
+      console.error("Не удалось напомнить о дне рождения", error.message);
+    }
+  }
+}
+
 async function onText(env, db, message) {
   const text = message.text.trim();
   const chatId = message.chat.id;
@@ -1281,6 +1326,10 @@ async function onText(env, db, message) {
   }
   if (isTeacher(env, userId) && state.renaming !== undefined) {
     await saveName(env, db, message, state);
+    return;
+  }
+  if (isTeacher(env, userId) && state.birthdayFor !== undefined) {
+    await saveBirthday(env, db, message, state);
     return;
   }
 
@@ -1748,6 +1797,19 @@ async function onButton(env, db, query) {
     return;
   }
 
+  if (action === "bdfor") {
+    if (!isTeacher(env, userId)) return;
+    const student = await db.student(id);
+    if (!student) return;
+    await db.setState(userId, { birthdayFor: student.id });
+    await telegram(env, "editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text: `Пришли день рождения для «${student.name}» в формате ДД.ММ, например 14.03.`,
+    });
+    return;
+  }
+
   if (action === "renamefor" || action === "delfor" || action === "delyes") {
     if (!isTeacher(env, userId)) return;
     const student = await db.student(id);
@@ -2107,7 +2169,7 @@ export default {
 
   async scheduled(event, env, ctx) {
     ctx.waitUntil(
-      openDb(env).then((db) => Promise.all([sendNotifications(env, db), sendLessonReminders(env, db), sendWeeklyReminders(env, db)])),
+      openDb(env).then((db) => Promise.all([sendNotifications(env, db), sendLessonReminders(env, db), sendWeeklyReminders(env, db), sendBirthdayReminders(env, db)])),
     );
   },
 };
