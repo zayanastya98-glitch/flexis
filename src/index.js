@@ -35,7 +35,7 @@ const QUIZ_LENGTH = 10;
 // Сколько карточек идёт подряд до вопроса «practice ещё или закончить».
 const CARD_SESSION = 10;
 // Защита от случайных расходов на API.
-const MAX_AI_CHECKS_PER_DAY = 30;
+const MAX_AI_CHECKS_PER_DAY = 200;
 // Сколько чанков студент может добавить одним сообщением.
 const MAX_STUDENT_CHUNKS = 20;
 // Задание «Продолжи фразу»: инструкция и пример курсивом, сама фраза жирным.
@@ -1140,12 +1140,14 @@ async function saveAnswer(env, db, message, student, state, text) {
       length: item.length,
     }));
     await send(env, message.chat.id, prefix + marked.text, null, entities);
+  } else {
+    await send(env, message.chat.id, "Упс, проверка не сработала. Наверное, бот устал. Вернётся попозже.");
   }
   await askNextFrame(env, db, message.chat.id, message.from.id, student.id);
   if (env.TEACHER_ID) {
     try {
       const report = `${student.name}\n${state.frame}\n→ ${text}`;
-      const head = feedback ? `${report}\n\n🤖 ` : report;
+      const head = feedback ? `${report}\n\n🤖 ` : `${report}\n\n⚠️ Автопроверка не сработала\n`;
       const marked = feedback ? parseBold(feedback) : { text: "", bold: [] };
       const entities = marked.bold.map((item) => ({
         type: "bold",

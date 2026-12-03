@@ -793,7 +793,7 @@ test("без ключа и при ошибке API ответ всё равно 
 
   await say(env, STUDENT, "✍️ Закончи фразу");
   await say(env, STUDENT, "work in an office");
-  assert.ok(!sent.some((item) => item.body.text?.includes("Автопроверка")));
+  assert.ok(!sent.some((item) => item.body.text?.includes("🤖 Автопроверка")));
 
   env.ANTHROPIC_API_KEY = "test-key";
   const telegramFetch = globalThis.fetch;
@@ -804,14 +804,16 @@ test("без ключа и при ошибке API ответ всё равно 
   await say(env, STUDENT, "✍️ Закончи фразу");
   await say(env, STUDENT, "live in Kazan");
   assert.equal((await db.recentAnswers()).length, 2);
-  assert.ok(!sent.some((item) => item.body.text?.includes("Автопроверка")));
+  assert.ok(!sent.some((item) => item.body.text?.includes("🤖 Автопроверка")));
+  assert.ok(sent.some((item) => item.body.text?.includes("Упс, проверка не сработала")));
+  assert.ok(sent.some((item) => item.body.text?.includes("⚠️ Автопроверка не сработала")));
   assert.equal(await db.answersLastDay(sonya.id), 2);
 });
 
 test("автопроверка останавливается после дневного лимита", async () => {
   const { env } = await environment();
   const { db, sonya } = await studentWithFrame(env);
-  for (let index = 0; index < 30; index += 1) {
+  for (let index = 0; index < 200; index += 1) {
     await db.addAnswer(sonya.id, "x...", "y");
   }
   env.ANTHROPIC_API_KEY = "test-key";
@@ -825,7 +827,7 @@ test("автопроверка останавливается после дне�
     return telegramFetch(url, options);
   };
   await say(env, STUDENT, "✍️ Закончи фразу");
-  await say(env, STUDENT, "last allowed answer is number 31");
+  await say(env, STUDENT, "answer number 201 is over the limit");
   assert.equal(calls, 0);
 });
 
