@@ -851,6 +851,7 @@ async function sendCard(env, db, chatId, student, number = 1) {
 }
 
 async function askFrame(env, db, chatId, userId, chunk) {
+  await db.markFrameShown(chunk.id, clock(env).date);
   await db.setState(userId, { awaiting: "frame", frame: chunk.frame, chunk: chunk.text });
   const task = frameTask(chunk.frame);
   await send(
@@ -864,7 +865,7 @@ async function askFrame(env, db, chatId, userId, chunk) {
 
 // Следующая случайная фраза с заданием; false, если заданий больше нет.
 async function askNextFrame(env, db, chatId, userId, studentId) {
-  const chunk = await db.randomFrame(studentId);
+  const chunk = await db.randomFrame(studentId, clock(env).date);
   if (!chunk) return false;
   await askFrame(env, db, chatId, userId, chunk);
   return true;
@@ -1364,7 +1365,7 @@ async function onText(env, db, message) {
     await sendCard(env, db, chatId, student);
   } else if (text === FRAMES) {
     await db.clearState(userId);
-    const chunk = await db.randomFrame(student.id);
+    const chunk = await db.randomFrame(student.id, clock(env).date);
     if (chunk) {
       await askFrame(env, db, chatId, userId, chunk);
     } else {
@@ -1626,7 +1627,7 @@ async function onButton(env, db, query) {
     const next = { inline_keyboard: [[inline("➡️ Другая", `${action}:${target.id}`)]] };
     const head = `Как видит ученик ${target.name}:\n\n`;
     if (action === "previewframe") {
-      const chunk = await db.randomFrame(target.id);
+      const chunk = await db.randomFrame(target.id, clock(env).date);
       if (!chunk) {
         await send(env, chatId, `У ученика ${target.name} пока нет заданий «Закончи фразу».`);
         return;
@@ -2071,8 +2072,9 @@ async function sendNotifications(env, db) {
         }
       }
       if (student.notify_frame) {
-        const chunk = await db.randomFrame(student.id);
+        const chunk = await db.randomFrame(student.id, date);
         if (chunk) {
+          await db.markFrameShown(chunk.id, date);
           const task = frameTask(chunk.frame, "Задание дня\n\n");
           await send(
             env,

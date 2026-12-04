@@ -22,6 +22,17 @@ const STUDENT_COLUMNS = [
   ["last_birthday", "TEXT"],
 ];
 
+// Дата, когда фраза последний раз попала в задание «Закончи фразу».
+const CHUNK_COLUMNS = [["frame_shown", "TEXT"]];
+// Сколько дней одна и та же фраза не повторяется.
+const FRAME_REST_DAYS = 3;
+
+function shiftDate(date, days) {
+  const shifted = new Date(`${date}T12:00:00Z`);
+  shifted.setUTCDate(shifted.getUTCDate() + days);
+  return shifted.toISOString().slice(0, 10);
+}
+
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS students (
     id INTEGER PRIMARY KEY,
@@ -154,6 +165,12 @@ export class Database {
     for (const [name, definition] of STUDENT_COLUMNS) {
       if (!columns.includes(name)) {
         await this.run(`ALTER TABLE students ADD COLUMN ${name} ${definition}`);
+      }
+    }
+    const chunkColumns = (await this.many("PRAGMA table_info(chunks)")).map((row) => row.name);
+    for (const [name, definition] of CHUNK_COLUMNS) {
+      if (!chunkColumns.includes(name)) {
+        await this.run(`ALTER TABLE chunks ADD COLUMN ${name} ${definition}`);
       }
     }
   }
@@ -433,12 +450,27 @@ export class Database {
     return row;
   }
 
-  randomFrame(studentId) {
-    return this.one(
-      `SELECT * FROM chunks WHERE student_id = ? AND frame != ''
+  // Фраза для задания: сначала те, что не попадались последние 3 дня, затем самые давние.
+  async randomFrame(studentId, today) {
+    const cutoff = shiftDate(today, -FRAME_REST_DAYS);
+    const fresh = await this.one(
+      `SELECT * FROM chunks
+       WHERE student_id = ? AND frame != ''
+         AND (frame_shown IS NULL OR frame_shown <= ?)
        ORDER BY RANDOM() LIMIT 1`,
       studentId,
+      cutoff,
     );
+    if (fresh) return fresh;
+    return this.one(
+      `SELECT * FROM chunks WHERE student_id = ? AND frame != ''
+       ORDER BY frame_shown ASC LIMIT 1`,
+      studentId,
+    );
+  }
+
+  markFrameShown(chunkId, today) {
+    return this.run("UPDATE chunks SET frame_shown = ? WHERE id = ?", today, chunkId);
   }
 
   // Начало с чистого листа: лексика и заметки остаются.

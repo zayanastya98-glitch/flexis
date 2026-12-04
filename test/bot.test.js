@@ -1440,3 +1440,15 @@ test("день рождения: напоминание только учите�
   assert.equal(String(reminders()[0].body.chat_id), String(TEACHER));
   assert.ok(!sent.some((item) => item.body.chat_id === String(sonya.telegram_id) && item.body.text?.includes("день рождения")));
 });
+
+test("фраза «Закончи фразу» не повторяется 3 дня, если есть другие", async () => {
+  const { env } = await environment();
+  const { db, sonya } = await studentWithFrame(env);
+  await db.addChunks([sonya.id], [["second phrase", "вторая", "Second phrase here.", "Second ..."]], "2026-01-01");
+  const first = await db.randomFrame(sonya.id, "2026-01-10");
+  await db.markFrameShown(first.id, "2026-01-10");
+  for (let index = 0; index < 20; index += 1) {
+    const next = await db.randomFrame(sonya.id, "2026-01-11");
+    assert.notEqual(next.id, first.id);
+  }
+});
