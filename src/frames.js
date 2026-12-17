@@ -25,7 +25,12 @@ export async function fillFrames(env, db, rows) {
   try {
     for (let start = 0; start < unique.length; start += BATCH) {
       const items = unique.slice(start, start + BATCH);
-      const results = await generate(env, items);
+      let results = await generate(env, items);
+      // Чанки, для которых фрейм не прошёл проверку, просим переписать: чанк должен стоять дословно.
+      const missing = items.filter((item) => !results.some((result) => result.chunk === item.text));
+      if (missing.length) {
+        results = results.concat(await generate(env, missing, STRICT_NOTE));
+      }
       for (const result of results) {
         await db.setFrame(result.chunk, result.frame);
         filled += 1;
@@ -51,7 +56,10 @@ export function containsChunk(chunk, frame) {
   return norm(frame).includes(norm(chunk));
 }
 
-async function generate(env, items) {
+const STRICT_NOTE =
+  "Important: in every frame the chunk must appear word for word, exactly as written in the item (only capitalization may change). A frame without the chunk is wrong.";
+
+async function generate(env, items, note = "") {
   const lines = items.map((row) => `${row.text} | ${row.translation || ""} | ${row.example || ""}`);
   const response = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -65,7 +73,7 @@ async function generate(env, items) {
       // Запас на внутренние рассуждения модели: без него текста может не быть.
       max_tokens: 8000,
       system: SYSTEM_PROMPT,
-      messages: [{ role: "user", content: `Items:\n${lines.join("\n")}` }],
+      messages: [{ role: "user", content: `${note ? note + "\n\n" : ""}Items:\n${lines.join("\n")}` }],
     }),
     signal: AbortSignal.timeout(60000),
   });
