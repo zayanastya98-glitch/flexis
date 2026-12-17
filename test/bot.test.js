@@ -1128,7 +1128,7 @@ test("/terms классифицирует старую лексику и не п
 test("после фидбека сразу приходит следующая фраза, и её можно пропустить кнопкой", async () => {
   const { env, sent } = await environment();
   const { db, sonya } = await studentWithFrame(env);
-  await db.addChunks([sonya.id], [["make a decision", "", "", "The best decision I made was..."]], DAY);
+  await db.addChunks([sonya.id], [["make a decision", "", "", "I always make a decision when..."]], DAY);
 
   await say(env, STUDENT, "✍️ Закончи фразу");
   await say(env, STUDENT, "work in an office");
@@ -1154,7 +1154,7 @@ test("начала фраз создаются при добавлении и к
     if (!url.startsWith("https://api.anthropic.com")) return originalFetch(url, options);
     const answer = [
       { chunk: "wry smile", frame: "I gave a wry smile when..." },
-      { chunk: "make a decision", frame: "The best decision I made was..." },
+      { chunk: "make a decision", frame: "I always make a decision when..." },
     ];
     return new Response(
       JSON.stringify({ content: [{ type: "text", text: JSON.stringify(answer) }] }),
@@ -1170,7 +1170,7 @@ test("начала фраз создаются при добавлении и к
   await press(env, TEACHER, `addfor:${sonya.id}`);
   await say(env, TEACHER, "make a decision | принять решение | I made a decision to move.");
   const added = (await db.chunks(sonya.id)).find((row) => row.text === "make a decision");
-  assert.equal(added.frame, "The best decision I made was...");
+  assert.equal(added.frame, "I always make a decision when...");
   globalThis.fetch = originalFetch;
 });
 
@@ -1211,7 +1211,7 @@ test("студентка получает задание, после того к
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
     if (!url.startsWith("https://api.anthropic.com")) return originalFetch(url, options);
-    const answer = [{ chunk: "make a decision", frame: "The best decision I made was..." }];
+    const answer = [{ chunk: "make a decision", frame: "I always make a decision when..." }];
     return new Response(
       JSON.stringify({ content: [{ type: "text", text: JSON.stringify(answer) }] }),
     );
@@ -1220,7 +1220,7 @@ test("студентка получает задание, после того к
   globalThis.fetch = originalFetch;
 
   await say(env, STUDENT, "✍️ Закончи фразу");
-  assert.match(lastText(sent), /The best decision I made was\.\.\./);
+  assert.match(lastText(sent), /I always make a decision when\.\.\./);
 });
 
 test("/frames redo сбрасывает только начала, которые написал Claude", async () => {
@@ -1237,7 +1237,7 @@ test("/frames redo сбрасывает только начала, которы�
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
     if (!url.startsWith("https://api.anthropic.com")) return originalFetch(url, options);
-    const answer = [{ chunk: "make a decision", frame: "The best decision I've ever made was..." }];
+    const answer = [{ chunk: "make a decision", frame: "I always make a decision when..." }];
     return new Response(
       JSON.stringify({ content: [{ type: "text", text: JSON.stringify(answer) }] }),
     );
@@ -1248,7 +1248,7 @@ test("/frames redo сбрасывает только начала, которы�
   env.ANTHROPIC_API_KEY = "key";
   globalThis.fetch = async (url, options) => {
     if (!url.startsWith("https://api.anthropic.com")) return originalFetch(url, options);
-    const answer = [{ chunk: "make a decision", frame: "Looking back, my best choice was..." }];
+    const answer = [{ chunk: "make a decision", frame: "Looking back, I had to make a decision when..." }];
     return new Response(
       JSON.stringify({ content: [{ type: "text", text: JSON.stringify(answer) }] }),
     );
@@ -1257,7 +1257,7 @@ test("/frames redo сбрасывает только начала, которы�
   globalThis.fetch = originalFetch;
 
   const rows = await db.chunks(sonya.id);
-  assert.equal(rows.find((row) => row.text === "make a decision").frame, "Looking back, my best choice was...");
+  assert.equal(rows.find((row) => row.text === "make a decision").frame, "Looking back, I had to make a decision when...");
   assert.equal(rows.find((row) => row.text === "used to").frame, "I used to...", "написанное вручную не трогаем");
   assert.match(lastText(sent), /Готово|Осталось/);
 });

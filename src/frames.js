@@ -37,6 +37,20 @@ export async function fillFrames(env, db, rows) {
   return filled;
 }
 
+// Проверяет, что чанк есть во фрейме (без учёта регистра и пунктуации).
+// Чанки с «/», «___», «…» или «...» — шаблоны, их не проверяем.
+export function containsChunk(chunk, frame) {
+  if (/[/_…]|\.\.\./.test(chunk)) return true;
+  const norm = (s) =>
+    s
+      .toLowerCase()
+      .replace(/\.\.\.|…/g, " ")
+      .replace(/[^a-z' ]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  return norm(frame).includes(norm(chunk));
+}
+
 async function generate(env, items) {
   const lines = items.map((row) => `${row.text} | ${row.translation || ""} | ${row.example || ""}`);
   const response = await fetch("https://api.anthropic.com/v1/messages", {
@@ -77,6 +91,8 @@ async function generate(env, items) {
       // Многоточие только в начале или в конце: иначе пропуск стоит внутри чанка.
       const body = frame.replace(/^\.\.\.\s*/, "").replace(/\s*\.\.\.$/, "");
       if (body.includes("...")) return null;
+      // Чанк должен стоять во фрейме целиком, иначе фрейм не сохраняем.
+      if (original && frame && !containsChunk(original, frame)) return null;
       return original && frame ? { chunk: original, frame } : null;
     })
     .filter(Boolean);
