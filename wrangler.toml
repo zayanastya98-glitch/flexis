@@ -12,3 +12,7 @@ crons = ["* * * * *"]
 binding = "DB"
 database_name = "flexis-db"
 database_id = "5cbd7da0-9de4-4d05-83f0-677d7e9795fa"
+
+[observability.logs]
+enabled = true
+invocation_logs = true
