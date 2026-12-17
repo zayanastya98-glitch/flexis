@@ -18,6 +18,8 @@ import {
 } from "./lessons.js";
 
 const TERMS_RUN_LIMIT = 60;
+// Сколько секунд за один запуск /frames можно писать начала фраз.
+const FRAMES_TIME_BUDGET_MS = 25000;
 
 const CARDS = "🃏 Карточки";
 const FRAMES = "✍️ Закончи фразу";
@@ -711,13 +713,22 @@ async function onCommand(env, db, message, command, argument) {
         // Пересоздаём только начала, которые написал Claude: начала студенток и преподавательницы не трогаем.
         await db.clearGeneratedFrames();
       }
-      const rows = await db.framelessTexts();
-      if (!rows.length) {
+      const total = (await db.framelessTexts()).length;
+      if (!total) {
         await send(env, chatId, "У всех чанков есть начало фразы ✅");
         return;
       }
-      await send(env, chatId, `Пишу начала фраз для ${Math.min(rows.length, TERMS_RUN_LIMIT)} чанков, это может занять минуту…`);
-      await fillFrames(env, db, rows.slice(0, TERMS_RUN_LIMIT));
+      await send(env, chatId, `Пишу начала фраз для ${total} чанков, это может занять несколько минут…`);
+      // Идём по всем пустым чанкам, пока не кончится время. Уже попробованные не повторяем,
+      // иначе одни и те же чанки без результата занимают очередь и счётчик не уменьшается.
+      const attempted = new Set();
+      const started = Date.now();
+      while (Date.now() - started < FRAMES_TIME_BUDGET_MS) {
+        const batch = (await db.framelessTexts()).filter((row) => !attempted.has(row.text)).slice(0, TERMS_RUN_LIMIT);
+        if (!batch.length) break;
+        batch.forEach((row) => attempted.add(row.text));
+        await fillFrames(env, db, batch);
+      }
       const left = (await db.framelessTexts()).length;
       await send(
         env,
