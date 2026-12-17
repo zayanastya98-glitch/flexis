@@ -49,7 +49,7 @@ async function generate(env, items) {
     body: JSON.stringify({
       model: MODEL,
       // Запас на внутренние рассуждения модели: без него текста может не быть.
-      max_tokens: 3000,
+      max_tokens: 8000,
       system: SYSTEM_PROMPT,
       messages: [{ role: "user", content: `Items:\n${lines.join("\n")}` }],
     }),
@@ -63,7 +63,7 @@ async function generate(env, items) {
   const text = result.content?.find((block) => block.type === "text")?.text || "";
   const match = text.match(/\[[\s\S]*\]/);
   if (!match) {
-    console.error("Начала фраз: нет JSON в ответе");
+    console.error("Начала фраз: нет JSON в ответе", result.stop_reason, text.slice(0, 200));
     return [];
   }
   // Сопоставляем чанки без учёта регистра и пробелов, многоточие приводим к «...».
