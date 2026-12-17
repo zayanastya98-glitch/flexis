@@ -4,7 +4,7 @@ const MODEL = "claude-haiku-5-5";
 const BATCH = 20;
 
 const SYSTEM_PROMPT = `You write sentence frames for an English learner's speaking practice.
-A sentence frame is a starting point that the learner finishes with their own words. It contains the whole chunk, kept intact, and the gap "..." sits only at the start or at the end of the frame. Never put the gap inside the chunk or in the middle of its words.
+A sentence frame is a starting point that the learner finishes with their own words. It contains the whole chunk, kept intact. The gap "..." is where the learner supplies their own words: at the start, at the end, or in the part of the sentence outside the chunk (for example "I don't know why ... affects me this way..."). Never put the gap inside the chunk or in the middle of its words.
 Every frame must leave the learner a clear slot to fill. Use one of these two shapes:
 1. Gap at the end after a short lead-in: "I always get nervous when...", "I prefer to stay in when...", "I like to go out when...".
 2. Gap at the start, the chunk at the end, so the learner fills the subject or the object: "... was a false alarm.", "... always brings back memories of...".
@@ -42,15 +42,16 @@ export async function fillFrames(env, db, rows) {
   return filled;
 }
 
-// Проверяет, что чанк есть во фрейме (без учёта регистра и пунктуации).
+// Проверяет, что чанк есть во фрейме целиком (без учёта регистра и пунктуации).
+// Пропуск «...» разрывает совпадение, поэтому внутри чанка его быть не может.
 // Чанки с «/», «___», «…» или «...» — шаблоны, их не проверяем.
 export function containsChunk(chunk, frame) {
   if (/[/_…]|\.\.\./.test(chunk)) return true;
   const norm = (s) =>
     s
       .toLowerCase()
-      .replace(/\.\.\.|…/g, " ")
-      .replace(/[^a-z' ]+/g, " ")
+      .replace(/\.\.\.|…/g, "§")
+      .replace(/[^a-z' §]+/g, " ")
       .replace(/\s+/g, " ")
       .trim();
   return norm(frame).includes(norm(chunk));
@@ -96,10 +97,7 @@ async function generate(env, items, note = "") {
       let frame = String(item.frame || "").trim().replace(/…/g, "...");
       // Пропуск уже стоит в начале или в конце: тогда ничего не дописываем.
       if (frame && !frame.startsWith("...") && !frame.endsWith("...")) frame = frame.replace(/\.*$/, "") + "...";
-      // Многоточие только в начале или в конце: иначе пропуск стоит внутри чанка.
-      const body = frame.replace(/^\.\.\.\s*/, "").replace(/\s*\.\.\.$/, "");
-      if (body.includes("...")) return null;
-      // Чанк должен стоять во фрейме целиком, иначе фрейм не сохраняем.
+            // Чанк должен стоять во фрейме целиком, иначе фрейм не сохраняем.
       if (original && frame && !containsChunk(original, frame)) return null;
       return original && frame ? { chunk: original, frame } : null;
     })

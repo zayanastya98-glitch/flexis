@@ -9,3 +9,8 @@ test("фрейм должен содержать чанк целиком", () =>
   assert.equal(containsChunk("a highly analytical mind", "She has a ... ."), false);
   assert.equal(containsChunk("be devoted to your family / career", "She's devoted to ..."), true);
 });
+
+test("пропуск внутри фразы допустим, но не внутри чанка", () => {
+  assert.equal(containsChunk("affects me this way", "I don't know why ... affects me this way..."), true);
+  assert.equal(containsChunk("affects me this way", "I don't know why affects me ... this way..."), false);
+});
