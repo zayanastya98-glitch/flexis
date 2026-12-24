@@ -798,9 +798,22 @@ async function onCommand(env, db, message, command, argument) {
       await send(env, chatId, "Напиши так: /delete 12 15 20. Номера есть в /list");
       return;
     }
-    const ids = [...new Set(argument.split(/[\s,]+/).map(Number))];
-    const missing = await db.deleteChunks(ids);
-    const lines = [`Удалено чанков: ${ids.length - missing.length}.`];
+    const numbers = [...new Set(argument.split(/[\s,]+/).map(Number))];
+    const { listed } = await db.getState(userId);
+    if (listed) {
+      // Номера из последнего /list: номер 1 — первый добавленный чанк этого студента.
+      const rows = await db.chunksInOrder(listed);
+      const ids = numbers.filter((n) => n >= 1 && n <= rows.length).map((n) => rows[n - 1].id);
+      const missing = numbers.filter((n) => !(n >= 1 && n <= rows.length));
+      await db.deleteChunks(ids);
+      const lines = [`Удалено чанков: ${ids.length}.`];
+      if (missing.length) lines.push(`Не найдены: ${missing.join(", ")}.`);
+      lines.push("Номера обновились, чтобы увидеть новые, нажми /list.");
+      await send(env, chatId, lines.join("\n"));
+      return;
+    }
+    const missing = await db.deleteChunks(numbers);
+    const lines = [`Удалено чанков: ${numbers.length - missing.length}.`];
     if (missing.length) lines.push(`Не найдены: ${missing.join(", ")}.`);
     await send(env, chatId, lines.join("\n"));
   } else if (command === "answers") {
@@ -1919,11 +1932,15 @@ async function onButton(env, db, query) {
       });
       return;
     }
-    const lines = (await db.chunks(id)).map((row) => `${row.id}. ${row.text}`);
+    const rows = await db.chunksInOrder(id);
+    // Номера идут по этому студенту, по порядку добавления; /delete берёт номера из последнего списка.
+    await db.setState(userId, { listed: id });
+    const lines = rows.map((row, index) => `${index + 1}. ${row.text}`);
+    const header = rows.length ? `Всего чанков: ${rows.length}` : "Лексики пока нет.";
     await telegram(env, "editMessageText", {
       chat_id: chatId,
       message_id: messageId,
-      text: lines.join("\n").slice(0, 4000) || "Лексики пока нет.",
+      text: [header, ...lines].join("\n").slice(0, 4000),
     });
     return;
   }

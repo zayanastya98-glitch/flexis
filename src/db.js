@@ -385,6 +385,14 @@ export class Database {
     );
   }
 
+  // Порядок добавления: первый добавленный чанк идёт первым.
+  chunksInOrder(studentId) {
+    return this.many(
+      "SELECT * FROM chunks WHERE student_id = ? ORDER BY id ASC",
+      studentId,
+    );
+  }
+
   // Студент может получить только свой чанк.
   chunk(chunkId, studentId) {
     return this.one(

@@ -624,6 +624,20 @@ test("можно удалить несколько чанков сразу", asy
   assert.equal((await db.chunks(sonya.id)).length, 1);
 });
 
+test("номера в /list идут по порядку добавления, /delete берёт их из последнего списка", async () => {
+  const { env, sent } = await environment();
+  await say(env, TEACHER, "/addstudent Соня");
+  const db = new Database(env.DB);
+  const [sonya] = await db.students();
+  await db.addChunks([sonya.id], [["a"], ["b"], ["c"]].map(([t]) => [t, "", "", ""]), DAY);
+  await db.setState(TEACHER, { listed: sonya.id });
+
+  await say(env, TEACHER, "/delete 2 9");
+  assert.equal(lastText(sent), "Удалено чанков: 1.\nНе найдены: 9.\nНомера обновились, чтобы увидеть новые, нажми /list.");
+  assert.deepEqual((await db.chunksInOrder(sonya.id)).map((row) => row.text), ["a", "c"]);
+  assert.deepEqual((await db.chunksInOrder(sonya.id)).map((row) => row.text), ["a", "c"]);
+});
+
 test("одинаковые и похожие чанки распознаются", () => {
   assert.equal(chunkKey("I feel anxious!"), chunkKey("feel Anxious"));
   assert.equal(chunkKey("a sore throat"), chunkKey("sore throat"));
