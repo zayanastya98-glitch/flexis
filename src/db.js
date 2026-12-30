@@ -421,6 +421,11 @@ export class Database {
     );
   }
 
+  // Случайный чанк студента для устного задания.
+  randomChunk(studentId) {
+    return this.one("SELECT * FROM chunks WHERE student_id = ? ORDER BY RANDOM() LIMIT 1", studentId);
+  }
+
   // Ближайшая дата, когда появятся новые карточки (после сегодня).
   async nextDueDate(studentId, today) {
     const row = await this.one(

@@ -1,7 +1,7 @@
 // Telegram-бот для отработки чанков на Cloudflare Workers.
 // Настройка описана в README.md.
 import { Database } from "./db.js";
-import { checkAnswer, extractChunk, helpFrame, parseBold } from "./feedback.js";
+import { checkAnswer, checkSpeaking, extractChunk, helpFrame, parseBold, speakingQuestion } from "./feedback.js";
 import { compareChunks, findDuplicatePairs } from "./similar.js";
 import { makeQuestions } from "./tasks.js";
 import { rememberTerms } from "./terms.js";
@@ -29,6 +29,7 @@ const ADD_CHUNK = "➕ Добавить чанк";
 const LIKED = "➕ Добавить";
 const NOTES = "📝 Заметки";
 const QUIZ = "🧩 Квиз";
+const SPEAK = "🎙 Скажи вслух";
 // Запас до лимита Telegram: к тексту добавляется заголовок с датой.
 const MAX_NOTE_LENGTH = 3900;
 const MAX_DUPES_CHECK = 150;
@@ -62,7 +63,7 @@ function frameTask(frame, prefix = "") {
 const MENU = {
   keyboard: [
     [{ text: CARDS }, { text: FRAMES }],
-    [{ text: QUIZ }],
+    [{ text: QUIZ }, { text: SPEAK }],
     [{ text: NOTIFICATIONS }, { text: LESSONS_TAB }],
   ],
   resize_keyboard: true,
@@ -1479,6 +1480,8 @@ async function onText(env, db, message) {
         return [inline(`${formatDate(note.lesson_date)} · ${preview}`, `note:${note.id}`)];
       }),
     });
+  } else if (text === SPEAK) {
+    await startSpeaking(env, db, message, student);
   } else if (text === QUIZ) {
     await db.clearState(userId);
     await send(env, chatId, "Квиз из 10 вопросов запущен. Чтобы остановиться раньше, нажми любую кнопку меню.");
@@ -1497,6 +1500,8 @@ async function onText(env, db, message) {
     await saveLiked(env, db, message, student, text);
   } else if (state.awaiting === "chunk") {
     await saveStudentChunks(env, db, message, student, text);
+  } else if (state.awaiting === "speak" && state.speak) {
+    await finishSpeaking(env, db, message, student, state, text);
   } else if (state.awaiting === "frame") {
     await saveAnswer(env, db, message, student, state, text);
   } else if (state.awaiting === "task") {
@@ -1526,11 +1531,120 @@ async function saveTask(env, db, message, student, state, text) {
 }
 
 // Голосовой ответ на задание пересылаем Насте как есть.
+// Устное задание «Скажи вслух»: расшифровываем запись. Длинные записи не принимаем.
+const VOICE_MAX_SECONDS = 90;
+
+async function transcribeVoice(env, fileId) {
+  if (!env.DEEPGRAM_API_KEY) return null;
+  const file = await telegram(env, "getFile", { file_id: fileId });
+  if (!file?.file_path) return null;
+  const audio = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${file.file_path}`, {
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!audio.ok) return null;
+  const response = await fetch(
+    "https://api.deepgram.com/v1/listen?model=nova-3&language=en&smart_format=true",
+    {
+      method: "POST",
+      headers: { authorization: `Token ${env.DEEPGRAM_API_KEY}`, "content-type": "audio/ogg" },
+      body: await audio.arrayBuffer(),
+      signal: AbortSignal.timeout(30000),
+    },
+  );
+  if (!response.ok) {
+    console.error("Deepgram не ответил", response.status);
+    return null;
+  }
+  const data = await response.json();
+  return data?.results?.channels?.[0]?.alternatives?.[0]?.transcript?.trim() || null;
+}
+
+// Новое устное задание: вопрос на личное мнение, из случайного чанка студента.
+async function startSpeaking(env, db, message, student) {
+  const chatId = message.chat.id;
+  const userId = message.from.id;
+  const chunk = await db.randomChunk(student.id);
+  if (!chunk) {
+    await send(env, chatId, "Лексики пока нет. Попроси Настю добавить чанки.");
+    return;
+  }
+  if (!env.ANTHROPIC_API_KEY || (await db.answersLastDayAll()) > MAX_AI_CHECKS_TOTAL_PER_DAY) {
+    await send(env, chatId, "Сейчас не могу придумать вопрос. Попробуй позже.");
+    return;
+  }
+  const question = await speakingQuestion(env, chunk.text);
+  if (!question) {
+    await send(env, chatId, "Не получилось придумать вопрос. Нажми 🎙 Скажи вслух ещё раз.");
+    return;
+  }
+  await db.setState(userId, { awaiting: "speak", speak: { chunk: chunk.text, question } });
+  await send(
+    env,
+    chatId,
+    `🎙 ${question}\n\nОтветь голосом, до полутора минут, или текстом. Постарайся использовать: «${chunk.text}»`,
+  );
+}
+
+// Разбор устного ответа: сохраняем, проверяем, показываем Насте.
+async function finishSpeaking(env, db, message, student, state, answer) {
+  const { question, chunk } = state.speak;
+  const userId = message.from.id;
+  const chatId = message.chat.id;
+  await db.addAnswer(student.id, question, answer);
+  await db.clearState(userId);
+  const feedback = (await db.answersLastDayAll()) <= MAX_AI_CHECKS_TOTAL_PER_DAY
+    ? await checkSpeaking(env, question, answer, chunk)
+    : null;
+  if (feedback) {
+    const prefix = "🎙 Разбор\n\n";
+    const marked = parseBold(feedback);
+    const entities = marked.bold.map((item) => ({
+      type: "bold",
+      offset: item.offset + prefix.length,
+      length: item.length,
+    }));
+    await send(env, chatId, prefix + marked.text, null, entities);
+  } else {
+    await send(env, chatId, "Ответ сохранён. Разбор сейчас недоступен.");
+  }
+  await send(env, chatId, "Ещё один вопрос? Нажми 🎙 Скажи вслух.", MENU);
+  if (env.TEACHER_ID) {
+    try {
+      await send(env, Number(env.TEACHER_ID), `🎙 ${student.name}\n${question}\n→ ${answer}`);
+    } catch (error) {
+      console.error("Настя не получила устный ответ", error.message);
+    }
+  }
+}
+
 async function onVoice(env, db, message) {
   const userId = message.from.id;
   const student = await db.studentByTelegram(userId);
   if (!student) return;
   const state = await db.getState(userId);
+  if (state.awaiting === "speak" && state.speak) {
+    if (!env.DEEPGRAM_API_KEY) {
+      await send(env, message.chat.id, "Голосовые пока не подключены. Ответь текстом.");
+      return;
+    }
+    if ((message.voice.duration || 0) > VOICE_MAX_SECONDS) {
+      await send(env, message.chat.id, "Запись длиннее полутора минут. Скажи короче или напиши текстом.");
+      return;
+    }
+    let heard = null;
+    try {
+      heard = await transcribeVoice(env, message.voice.file_id);
+    } catch (error) {
+      console.error("Расшифровка не сработала", error.message);
+    }
+    if (!heard) {
+      await send(env, message.chat.id, "Не получилось расслышать. Попробуй ещё раз или ответь текстом.");
+      return;
+    }
+    await send(env, message.chat.id, `🎤 Я услышала: «${heard}»`);
+    await finishSpeaking(env, db, message, student, state, heard);
+    return;
+  }
   if (state.awaiting !== "task") {
     await send(env, message.chat.id, "Голосовые принимаю только в задании 📝");
     return;

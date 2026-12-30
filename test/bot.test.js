@@ -1539,3 +1539,55 @@ test("без карточек на сегодня студентка видит 
   assert.match(reply, /Закончи фразу/);
   assert.match(reply, /Квиз/);
 });
+
+test("«Скажи вслух»: вопрос из лексики, голосовой ответ, разбор и сохранение", async () => {
+  const { env, sent } = await environment();
+  const { db, sonya } = await studentWithFrame(env);
+  env.ANTHROPIC_API_KEY = "test-key";
+  env.DEEPGRAM_API_KEY = "dg-key";
+  const recordingFetch = globalThis.fetch;
+  const models = [];
+  const deepgram = [];
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith("/getFile")) {
+      return new Response(JSON.stringify({ ok: true, result: { file_path: "voice/1.oga" } }));
+    }
+    if (url.startsWith("https://api.telegram.org/file/")) {
+      return new Response(new Uint8Array([1, 2, 3]));
+    }
+    if (url.startsWith("https://api.deepgram.com/")) {
+      deepgram.push(url);
+      return new Response(
+        JSON.stringify({ results: { channels: [{ alternatives: [{ transcript: "I used to live in Moscow." }] }] } }),
+      );
+    }
+    if (url.includes("api.anthropic.com")) {
+      const body = JSON.parse(options.body);
+      models.push(body.messages[0].content);
+      const text = models.length === 1
+        ? "What do you usually do on weekends?"
+        : "Хорошо, фраза понятная. Попробуй использовать: «used to».";
+      return new Response(JSON.stringify({ content: [{ type: "text", text }] }));
+    }
+    return recordingFetch(url, options);
+  };
+
+  await say(env, STUDENT, "🎙 Скажи вслух");
+  assert.match(models[0], /used to/);
+  const asked = sent.find((item) => item.body.text?.includes("What do you usually do on weekends?"));
+  assert.ok(asked);
+  assert.match(asked.body.text, /Постарайся использовать: «used to»/);
+
+  await post(env, {
+    message: { message_id: 9, chat: { id: STUDENT }, from: { id: STUDENT }, voice: { file_id: "f1", duration: 6 } },
+  });
+  globalThis.fetch = recordingFetch;
+
+  assert.equal(deepgram.length, 1);
+  assert.match(deepgram[0], /model=nova-3/);
+  assert.ok(sent.some((item) => item.body.text?.includes("🎤 Я услышала: «I used to live in Moscow.»")));
+  assert.ok(sent.some((item) => item.body.text?.startsWith("🎙 Разбор")));
+  const [last] = await db.many("SELECT frame, answer FROM answers WHERE student_id = ? ORDER BY id DESC LIMIT 1", sonya.id);
+  assert.equal(last.answer, "I used to live in Moscow.");
+  assert.equal(last.frame, "What do you usually do on weekends?");
+});
