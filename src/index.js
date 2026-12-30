@@ -38,6 +38,8 @@ const QUIZ_LENGTH = 10;
 const CARD_SESSION = 10;
 // Защита от случайных расходов на API.
 const MAX_AI_CHECKS_PER_DAY = 200;
+// Общий потолок автопроверок за сутки на весь бот: защищает от лишних расходов на API.
+const MAX_AI_CHECKS_TOTAL_PER_DAY = 1000;
 // Сколько чанков студент может добавить одним сообщением.
 const MAX_STUDENT_CHUNKS = 20;
 // Задание «Продолжи фразу»: инструкция и пример курсивом, сама фраза жирным.
@@ -60,7 +62,7 @@ function frameTask(frame, prefix = "") {
 const MENU = {
   keyboard: [
     [{ text: CARDS }, { text: FRAMES }],
-    [{ text: QUIZ }, { text: LIKED }],
+    [{ text: QUIZ }],
     [{ text: NOTIFICATIONS }, { text: LESSONS_TAB }],
   ],
   resize_keyboard: true,
@@ -79,19 +81,13 @@ const STUDENT_ADD_FORMAT =
   "used to | раньше | I used to live in Moscow. | I used to...\n\n" +
   "/cancel — отмена.";
 const welcome = (name) =>
-  `Привет, ${name} :) ` +
-  "Надеюсь, этот бот поможет тебе почаще соприкасаться с лексикой с наших уроков. " +
-  "Я буду добавлять лексику по мере изучения, но и ты тоже можешь добавлять лексику, " +
-  "которая тебе встретилась и тебе хочется ее запомнить.\n\n" +
-  "Помним, что мы стараемся работать со словосочетаниями, а не отдельными словами. " +
-  "Йеей! давай пробовать!\n\n" +
-  "Что можно делать в меню:\n" +
-  "🃏 Карточки — повторить чанки\n" +
-  "✍️ Закончи фразу — продолжить фразу о себе, бот подскажет\n" +
-  "🧩 Квиз — 10 вопросов, чтобы проверить себя\n" +
-  "🔔 Уведомления — что присылать и когда\n" +
-  "📅 Занятия — прогресс, расписание и оплаченные занятия\n\n" +
-  "Выбирай, чем сегодня займёшься 👇";
+  `Привет, ${name}! 👋\n\n` +
+  "Это тренажёр лексики с наших уроков. Учим чанки целиком, а не отдельные слова.\n\n" +
+  "С чего начать:\n" +
+  "1. 🃏 Карточки — повтори чанки за пару минут.\n" +
+  "2. ✍️ Закончи фразу — продолжи предложение о себе, бот подскажет.\n" +
+  "3. 🧩 Квиз — проверь себя на 10 вопросах.\n\n" +
+  "Уведомления, занятия и прогресс — в меню 👇";
 const TEACHER_HELP =
   "Команды Насти:\n" +
   "/addstudent Имя — создать студента и его ID\n" +
@@ -441,6 +437,30 @@ function isTeacher(env, userId) {
 }
 
 // Разбирает строки «чанк | перевод | пример | начало фразы».
+// Режет список строк на страницы, чтобы каждая влезала в сообщение Telegram (лимит 4096 символов).
+export function paginateLines(lines, total, limit = 3500) {
+  const pages = [];
+  let current = [];
+  let start = 1;
+  let length = 0;
+  lines.forEach((line, index) => {
+    const size = line.length + 1;
+    if (current.length && length + size > limit) {
+      pages.push({ start, items: current });
+      current = [];
+      length = 0;
+      start = index + 1;
+    }
+    current.push(line);
+    length += size;
+  });
+  if (current.length) pages.push({ start, items: current });
+  return pages.map(
+    (page) =>
+      `Чанки ${page.start}–${page.start + page.items.length - 1} из ${total}\n${page.items.join("\n")}`,
+  );
+}
+
 export function parseChunks(text) {
   const rows = [];
   for (const line of text.split("\n")) {
@@ -560,6 +580,46 @@ async function addKeyboard(db, selected) {
 }
 
 // ---------- Команды ----------
+// Пишет начала фраз для чанков без них. mode: "all" (всё заново), "redo" (только написанные Claude) или пусто.
+async function regenerateFrames(env, db, chatId, mode) {
+  try {
+    if (mode === "all") {
+      // Полная перегенерация: сбрасываются и начала, написанные вручную.
+      await db.clearAllFrames();
+    } else if (mode === "redo") {
+      // Пересоздаём только начала, которые написал Claude: начала студенток и преподавательницы не трогаем.
+      await db.clearGeneratedFrames();
+    }
+    const total = (await db.framelessTexts()).length;
+    if (!total) {
+      await send(env, chatId, "У всех чанков есть начало фразы ✅");
+      return;
+    }
+    await send(env, chatId, `Пишу начала фраз для ${total} чанков, это может занять несколько минут…`);
+    // Идём по всем пустым чанкам, пока не кончится время. Уже попробованные не повторяем,
+    // иначе одни и те же чанки без результата занимают очередь и счётчик не уменьшается.
+    const attempted = new Set();
+    const started = Date.now();
+    while (Date.now() - started < FRAMES_TIME_BUDGET_MS) {
+      const batch = (await db.framelessTexts()).filter((row) => !attempted.has(row.text)).slice(0, TERMS_RUN_LIMIT);
+      if (!batch.length) break;
+      batch.forEach((row) => attempted.add(row.text));
+      await fillFrames(env, db, batch);
+    }
+    const left = (await db.framelessTexts()).length;
+    await send(
+      env,
+      chatId,
+      left
+        ? `Осталось без начала фразы: ${left}. Запусти /frames ещё раз.`
+        : "Готово: у всех чанков есть начало фразы ✅",
+    );
+  } catch (error) {
+    console.error("/frames не сработал", error.message);
+    await send(env, chatId, `Не получилось написать начала фраз: ${error.message}`);
+  }
+}
+
 async function onCommand(env, db, message, command, argument) {
   const chatId = message.chat.id;
   const userId = message.from.id;
@@ -705,42 +765,17 @@ async function onCommand(env, db, message, command, argument) {
       await send(env, chatId, "Без ключа ANTHROPIC_API_KEY начала фраз не создаются.");
       return;
     }
-    try {
-      if (argument === "all") {
-        // Полная перегенерация: сбрасываются и начала, написанные вручную.
-        await db.clearAllFrames();
-      } else if (argument === "redo") {
-        // Пересоздаём только начала, которые написал Claude: начала студенток и преподавательницы не трогаем.
-        await db.clearGeneratedFrames();
-      }
-      const total = (await db.framelessTexts()).length;
-      if (!total) {
-        await send(env, chatId, "У всех чанков есть начало фразы ✅");
-        return;
-      }
-      await send(env, chatId, `Пишу начала фраз для ${total} чанков, это может занять несколько минут…`);
-      // Идём по всем пустым чанкам, пока не кончится время. Уже попробованные не повторяем,
-      // иначе одни и те же чанки без результата занимают очередь и счётчик не уменьшается.
-      const attempted = new Set();
-      const started = Date.now();
-      while (Date.now() - started < FRAMES_TIME_BUDGET_MS) {
-        const batch = (await db.framelessTexts()).filter((row) => !attempted.has(row.text)).slice(0, TERMS_RUN_LIMIT);
-        if (!batch.length) break;
-        batch.forEach((row) => attempted.add(row.text));
-        await fillFrames(env, db, batch);
-      }
-      const left = (await db.framelessTexts()).length;
+    if (argument === "all") {
+      // Полная перегенерация сбрасывает и начала, написанные вручную, поэтому сначала спрашиваем.
       await send(
         env,
         chatId,
-        left
-          ? `Осталось без начала фразы: ${left}. Запусти /frames ещё раз.`
-          : "Готово: у всех чанков есть начало фразы ✅",
+        "Сбросить все начала фраз, включая написанные вручную, и создать заново?",
+        { inline_keyboard: [[inline("Да, сбросить", "framesallyes")]] },
       );
-    } catch (error) {
-      console.error("/frames не сработал", error.message);
-      await send(env, chatId, `Не получилось написать начала фраз: ${error.message}`);
+      return;
     }
+    await regenerateFrames(env, db, chatId, argument);
   } else if (command === "terms") {
     if (!env.ANTHROPIC_API_KEY) {
       await send(env, chatId, "Без ключа ANTHROPIC_API_KEY термины не определяются.");
@@ -833,6 +868,13 @@ async function onCommand(env, db, message, command, argument) {
 // Сессия карточек: по 10 штук, потом бот спрашивает, практиковать ещё или закончить.
 const SESSION_END_TEXT = `Сессия из ${CARD_SESSION} карточек пройдена 🎉\n\nПрактиковать ещё или закончить?`;
 
+// Дата в человеческом виде: «завтра» или YYYY-MM-DD.
+function dueLabel(due, today) {
+  const tomorrow = new Date(`${today}T00:00:00Z`);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  return due === tomorrow.toISOString().slice(0, 10) ? "завтра" : due;
+}
+
 function sessionEndKeyboard() {
   return {
     inline_keyboard: [
@@ -844,12 +886,21 @@ function sessionEndKeyboard() {
 
 async function sendCard(env, db, chatId, student, number = 1) {
   if (number > CARD_SESSION) {
-    await send(env, chatId, SESSION_END_TEXT, sessionEndKeyboard());
+    const summary = await progressText(db, student);
+    await send(env, chatId, `${SESSION_END_TEXT}\n\n${summary}`, sessionEndKeyboard());
     return;
   }
   const chunk = await db.nextCard(student.id, clock(env).date);
   if (!chunk) {
-    await send(env, chatId, "На сегодня карточек нет. Отличная работа! 🎉");
+    // Не оставляем тупик: говорим, когда будут новые карточки, и даём следующий шаг.
+    const today = clock(env).date;
+    const due = await db.nextDueDate(student.id, today);
+    const when = due ? `Следующие карточки: ${dueLabel(due, today)}.` : "Новых карточек пока нет.";
+    await send(
+      env,
+      chatId,
+      `На сегодня карточек нет. Отличная работа! 🎉\n${when}\n\nПока можно попробовать ✍️ Закончи фразу или 🧩 Квиз.`,
+    );
     return;
   }
   // Запоминаем чанки сессии: по ним потом строится задание.
@@ -1160,7 +1211,9 @@ async function saveAnswer(env, db, message, student, state, text) {
   await db.addAnswer(student.id, state.frame, text);
   await db.clearState(message.from.id);
   let feedback = null;
-  if ((await db.answersLastDay(student.id)) <= MAX_AI_CHECKS_PER_DAY) {
+  const overStudent = (await db.answersLastDay(student.id)) > MAX_AI_CHECKS_PER_DAY;
+  const overTotal = (await db.answersLastDayAll()) > MAX_AI_CHECKS_TOTAL_PER_DAY;
+  if (!overStudent && !overTotal) {
     feedback = await checkAnswer(env, state.frame, text, state.chunk);
   }
   if (feedback) {
@@ -1173,7 +1226,14 @@ async function saveAnswer(env, db, message, student, state, text) {
     }));
     await send(env, message.chat.id, prefix + marked.text, null, entities);
   } else {
-    await send(env, message.chat.id, "Упс, проверка не сработала. Наверное, бот устал. Вернётся попозже.");
+    const limited = overStudent || overTotal;
+    await send(
+      env,
+      message.chat.id,
+      limited
+        ? "Автопроверка на сегодня закончилась. Ответ сохранён, проверю завтра."
+        : "Упс, проверка не сработала. Наверное, бот устал. Вернётся попозже.",
+    );
   }
   await askNextFrame(env, db, message.chat.id, message.from.id, student.id);
   if (env.TEACHER_ID) {
@@ -1712,6 +1772,21 @@ async function onButton(env, db, query) {
     return;
   }
 
+  if (action === "framesallyes") {
+    if (!isTeacher(env, userId)) return;
+    if (!env.ANTHROPIC_API_KEY) {
+      await send(env, chatId, "Без ключа ANTHROPIC_API_KEY начала фраз не создаются.");
+      return;
+    }
+    await telegram(env, "editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text: "Сбрасываю начала фраз и пишу заново…",
+    });
+    await regenerateFrames(env, db, chatId, "all");
+    return;
+  }
+
   if (action === "resetfor" || action === "resetyes") {
     if (!isTeacher(env, userId)) return;
     const student = await db.student(id);
@@ -1936,12 +2011,13 @@ async function onButton(env, db, query) {
     // Номера идут по этому студенту, по порядку добавления; /delete берёт номера из последнего списка.
     await db.setState(userId, { listed: id });
     const lines = rows.map((row, index) => `${index + 1}. ${row.text}`);
-    const header = rows.length ? `Всего чанков: ${rows.length}` : "Лексики пока нет.";
+    const pages = rows.length ? paginateLines(lines, rows.length) : ["Лексики пока нет."];
     await telegram(env, "editMessageText", {
       chat_id: chatId,
       message_id: messageId,
-      text: [header, ...lines].join("\n").slice(0, 4000),
+      text: pages[0],
     });
+    for (const page of pages.slice(1)) await send(env, chatId, page);
     return;
   }
 

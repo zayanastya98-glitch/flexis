@@ -421,6 +421,16 @@ export class Database {
     );
   }
 
+  // Ближайшая дата, когда появятся новые карточки (после сегодня).
+  async nextDueDate(studentId, today) {
+    const row = await this.one(
+      `SELECT MIN(due_date) AS due FROM chunks WHERE student_id = ? AND due_date > ?`,
+      studentId,
+      today,
+    );
+    return row?.due || null;
+  }
+
   async dueCount(studentId, today) {
     const row = await this.one(
       "SELECT COUNT(*) AS total FROM chunks WHERE student_id = ? AND due_date <= ?",
@@ -886,6 +896,14 @@ export class Database {
   }
 
   // Сколько ответов студент дал за последние сутки.
+  // Все ответы бота за сутки, по всем студентам: общий потолок на автопроверку.
+  async answersLastDayAll() {
+    const row = await this.one(
+      `SELECT COUNT(*) AS total FROM answers WHERE created_at >= datetime('now', '-1 day')`,
+    );
+    return row.total;
+  }
+
   async answersLastDay(studentId) {
     const row = await this.one(
       `SELECT COUNT(*) AS total FROM answers

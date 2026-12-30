@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { Database, NOTIFY_BATCH } from "../src/db.js";
-import worker, { parseChunks, sendBirthdayReminders, sendLessonReminders, sendWeeklyReminders } from "../src/index.js";
+import worker, { paginateLines, parseChunks, sendBirthdayReminders, sendLessonReminders, sendWeeklyReminders } from "../src/index.js";
 import { chunkKey, compareChunks, findDuplicatePairs } from "../src/similar.js";
 import { rememberTerms } from "../src/terms.js";
 import { fillFrames } from "../src/frames.js";
@@ -220,7 +220,7 @@ test("полный сценарий: преподаватель и студен�
   assert.match(lastText(sent), /Такого ID нет/);
 
   await say(env, STUDENT, code);
-  assert.match(lastText(sent), /^Привет, Анна Мария :\) Надеюсь/);
+  assert.match(lastText(sent), /^Привет, Анна Мария! 👋[\s\S]*С чего начать/);
   assert.ok(sent.at(-1).body.reply_markup.keyboard);
 
   await say(env, STUDENT, "🃏 Карточки");
@@ -1465,4 +1465,77 @@ test("фраза «Закончи фразу» не повторяется 3 д�
     const next = await db.randomFrame(sonya.id, "2026-01-11");
     assert.notEqual(next.id, first.id);
   }
+});
+
+test("/list режет длинный список на страницы и не теряет строки", () => {
+  const lines = Array.from({ length: 300 }, (_, index) => `${index + 1}. chunk number ${index + 1} with some extra text`);
+  const pages = paginateLines(lines, 300, 3500);
+  assert.ok(pages.length > 1);
+  assert.ok(pages.every((page) => page.length <= 4096));
+  assert.match(pages[0], /^Чанки 1–\d+ из 300\n1\. /);
+  const rejoined = pages.flatMap((page) => page.split("\n").slice(1));
+  assert.deepEqual(rejoined, lines);
+});
+
+test("/frames all сначала спрашивает и ничего не сбрасывает до нажатия", async () => {
+  const { env, sent } = await environment();
+  env.ANTHROPIC_API_KEY = "test-key";
+  await say(env, TEACHER, "/addstudent Соня");
+  const db = new Database(env.DB);
+  const [sonya] = await db.students();
+  await db.addChunks([sonya.id], [["a", "", "", ""]], DAY);
+  const [chunk] = await db.chunks(sonya.id);
+  await db.setFrame("a", "I used to ...");
+
+  await say(env, TEACHER, "/frames all");
+  const question = sent.at(-1);
+  assert.match(question.body.text, /Сбросить все начала фраз/);
+  assert.ok(JSON.stringify(question.body.reply_markup).includes("framesallyes"));
+  assert.equal((await db.chunks(sonya.id))[0].frame, "I used to ...");
+});
+
+test("общий суточный потолок автопроверок останавливает проверку и говорит об этом", async () => {
+  const { env, sent } = await environment();
+  const { db, sonya } = await studentWithFrame(env);
+  env.ANTHROPIC_API_KEY = "test-key";
+  const telegramFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    if (!url.includes("api.anthropic.com")) return telegramFetch(url, options);
+    requests.push(url);
+    return new Response(JSON.stringify({ content: [{ type: "text", text: "Ok." }] }));
+  };
+  // Имитируем 1000 ответов за сутки у других студентов.
+  // Пять студентов по 200 ответов: каждый в своём лимите, а общий уже 1000.
+  for (let group = 0; group < 5; group += 1) {
+    await db.addStudent(`Студент ${group}`);
+  }
+  const others = (await db.students()).filter((student) => student.id !== sonya.id);
+  for (const other of others) {
+    for (let index = 0; index < 200; index += 1) {
+      await db.addAnswer(other.id, "I used to...", "x");
+    }
+  }
+
+  await say(env, STUDENT, "✍️ Закончи фразу");
+  await say(env, STUDENT, "work office.");
+  globalThis.fetch = telegramFetch;
+
+  assert.equal(requests.length, 0);
+  const toStudent = sent.find((item) => item.body.chat_id === STUDENT && item.body.text?.includes("на сегодня закончилась"));
+  assert.ok(toStudent);
+});
+
+test("без карточек на сегодня студентка видит дату следующих и следующий шаг", async () => {
+  const { env, sent } = await environment();
+  const { db, sonya } = await studentWithFrame(env);
+  const [chunk] = await db.chunks(sonya.id);
+  await db.run("UPDATE chunks SET due_date = ? WHERE id = ?", "2099-01-02", chunk.id);
+
+  await say(env, STUDENT, "🃏 Карточки");
+  const reply = lastText(sent);
+  assert.match(reply, /На сегодня карточек нет/);
+  assert.match(reply, /Следующие карточки: 2099-01-02/);
+  assert.match(reply, /Закончи фразу/);
+  assert.match(reply, /Квиз/);
 });
